@@ -125,10 +125,16 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
 {
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const KEY='holly-jolly-sahar';
-const enc=o=>{const b=new TextEncoder().encode(JSON.stringify(o));let s='';b.forEach((x,i)=>s+=String.fromCharCode(x^KEY.charCodeAt(i%KEY.length)));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
-const dec=t=>{try{const s=atob(t.replace(/-/g,'+').replace(/_/g,'/'));const b=Uint8Array.from(s,(c,i)=>c.charCodeAt(0)^KEY.charCodeAt(i%KEY.length));return JSON.parse(new TextDecoder().decode(b))}catch(e){return null}};
-const norm=s=>s.toLowerCase().replace(/[^\p{L}\p{N} ]/gu,'').replace(/\b(a|an|the|my)\b/g,'').replace(/\s+/g,' ').trim();
+const te=new TextEncoder(),td=new TextDecoder();
+const b64=u=>btoa(String.fromCharCode(...u)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const sha=async s=>new Uint8Array(await crypto.subtle.digest('SHA-256',typeof s==='string'?te.encode(s):s));
+const xor=(a,b)=>a.map((x,i)=>x^b[i]);
+const rand=n=>crypto.getRandomValues(new Uint8Array(n));
+const eq=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
+const words=s=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N} ]/gu,' ').split(/\s+/).filter(Boolean);
+const key=s=>words(s).join('');               // "Snow man" -> "snowman"
+const spans=s=>{const w=words(s),out=new Set();for(let i=0;i<w.length;i++)for(let j=i+1;j<=w.length;j++)out.add(w.slice(i,j).join(''));return[...out]};
 const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
 const DEFAULT={greet:'Merry Christmas, Sahar!',name:'',notes:[],riddles:[
@@ -136,10 +142,37 @@ const DEFAULT={greet:'Merry Christmas, Sahar!',name:'',notes:[],riddles:[
   {q:"I'm made of snow, I have a carrot for a nose and coal for eyes. What am I?",a:'Snowman, snow man, Frosty',h:'You build me in the yard.'},
   {q:"I hang by the fireplace and Santa fills me with treats. What am I?",a:'Stocking, sock',h:"It's a big Christmas sock."}]};
 
-const fromHash=location.hash.startsWith('#g=')?dec(location.hash.slice(3)):null;
-let cfg=fromHash||store.get('ss-draft')||structuredClone(DEFAULT);
-const gameKey='ss-progress-'+(location.hash.slice(3,40)||'default');
-let solved=store.get(gameKey)||{};
+/* Sealing: each riddle gets a random 16-byte piece. Every accepted answer unlocks that piece.
+   All pieces together make the key that opens the name. The link holds no answers and no readable name. */
+async function seal(cfg){
+  const salt=b64(rand(12)),pieces=[],r=[];
+  for(const [i,x] of cfg.riddles.entries()){
+    const k=rand(16);pieces.push(k);
+    const alts=[...new Set(String(x.a).split(',').map(key).filter(Boolean))];
+    const e=[];for(const a of alts)e.push(b64(xor(k,(await sha(salt+'|'+i+'|'+a)).slice(0,16))));
+    r.push({q:x.q,h:x.h||'',c:b64((await sha(k)).slice(0,8)),e:e.sort()});
+  }
+  const iv=rand(12),K=await crypto.subtle.importKey('raw',await sha(new Uint8Array(pieces.flatMap(p=>[...p]))),'AES-GCM',false,['encrypt']);
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},K,te.encode(cfg.name||'')));
+  return {v:2,g:cfg.greet,n:cfg.notes,s:salt,r,iv:b64(iv),ct:b64(ct)};
+}
+async function tryAnswer(link,i,text){
+  const x=link.r[i],want=unb64(x.c);
+  for(const cand of spans(text)){
+    const m=(await sha(link.s+'|'+i+'|'+cand)).slice(0,16);
+    for(const e of x.e){const k=xor(unb64(e),m);if(eq((await sha(k)).slice(0,8),want))return b64(k)}
+  }
+  return null;
+}
+async function openName(link,pieces){
+  const K=await crypto.subtle.importKey('raw',await sha(new Uint8Array(pieces.flatMap(p=>[...unb64(p)]))),'AES-GCM',false,['decrypt']);
+  return td.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(link.iv)},K,unb64(link.ct)));
+}
+
+let link=null;try{if(location.hash.startsWith('#g='))link=JSON.parse(td.decode(unb64(location.hash.slice(3))));if(link&&link.v!==2)link=null}catch(e){link=null}
+let draft=store.get('ss-draft');if(!draft||!Array.isArray(draft.riddles))draft=structuredClone(DEFAULT);
+const gameKey='ss-progress-'+(link?link.s:'none');
+let solved=store.get(gameKey)||{};   // i -> {t: her answer, k: piece}
 let mode=null;try{mode=sessionStorage.getItem('ss-mode')}catch(e){}
 
 function render(){
@@ -147,62 +180,68 @@ function render(){
   $('player').hidden=mode!=='player';$('santa').hidden=mode!=='santa';
   if(!mode){$('title').textContent='Secret Santa';$('sub').textContent='Type your name to open your Christmas surprise.';$('sub').hidden=false;return}
   if(mode==='santa'){$('title').textContent="Santa's workshop";$('sub').hidden=true;drawEditor();return}
-  $('title').textContent=cfg.greet||'Merry Christmas, Sahar!';
+  $('title').textContent=link?.g||'Merry Christmas, Sahar!';
   $('sub').textContent='Solve every riddle to unwrap your gift.';$('sub').hidden=false;
   drawPlayer();
 }
 
 /* ---------- Sahar ---------- */
-function drawPlayer(){
-  const notes=(cfg.notes||[]).filter(n=>n.trim());
+async function drawPlayer(){
+  if(!link){$('pNotesWrap').hidden=true;$('reveal').hidden=true;$('rHead').textContent='Almost there!';
+    $('pRiddles').innerHTML='<div class="card">Ask your Secret Santa for your special link. It has your riddles inside.</div>';return}
+  const notes=(link.n||[]).filter(n=>String(n).trim());
   $('pNotesWrap').hidden=!notes.length;
   $('pNotes').innerHTML=notes.map(n=>`<div class="note"><p>${esc(n)}</p><small>From your Secret Santa</small></div>`).join('');
-  const rs=cfg.riddles||[];
-  $('pRiddles').innerHTML=rs.length?rs.map((r,i)=>`<div class="card" data-i="${i}">
+  const rs=link.r||[];
+  $('pRiddles').innerHTML=rs.map((r,i)=>`<div class="card" data-i="${i}">
     <div class="qhead"><span class="num">Riddle ${i+1}</span><span class="pill ${solved[i]?'right':''}">${solved[i]?'Correct! 🎄':'Not solved yet'}</span></div>
     <p class="riddle">${esc(r.q)}</p>
-    ${solved[i]?`<p class="good" style="margin:0;font-weight:800">${esc(solved[i])}</p>`:`<form class="f" autocomplete="off"><input aria-label="Your answer for riddle ${i+1}" placeholder="Type your answer"><button type="submit">Check</button>${r.h?'<button type="button" class="ghost hb">Hint</button>':''}</form>
-    <p class="hint" hidden>Hint: ${esc(r.h)}</p><p class="msg" role="status"></p>`}</div>`).join(''):'<div class="card">Santa is still writing your riddles. Check back soon!</div>';
+    ${solved[i]?`<p class="good" style="margin:0;font-weight:800">${esc(solved[i].t)}</p>`:`<form class="f" autocomplete="off"><input aria-label="Your answer for riddle ${i+1}" placeholder="Type your answer"><button type="submit">Check</button>${r.h?'<button type="button" class="ghost hb">Hint</button>':''}</form>
+    <p class="hint" hidden>Hint: ${esc(r.h)}</p><p class="msg" role="status"></p>`}</div>`).join('');
   const done=rs.length&&rs.every((_,i)=>solved[i]);
-  $('reveal').hidden=!done;
-  $('rname').textContent=cfg.name||'(Santa forgot to write the name!)';
-  $('gift').classList.toggle('open',!!done);
   $('rHead').textContent=done?'Your riddles (all solved!)':'Your riddles';
+  if(done){
+    let name='';try{name=await openName(link,rs.map((_,i)=>solved[i].k))}catch(e){name=''}
+    $('rname').textContent=name||'(Santa forgot to write the name!)';
+    $('reveal').hidden=false;$('gift').classList.add('open');
+  }else{$('reveal').hidden=true;$('gift').classList.remove('open')}
 }
-$('pRiddles').addEventListener('submit',e=>{
+$('pRiddles').addEventListener('submit',async e=>{
   e.preventDefault();
-  const c=e.target.closest('[data-i]'),i=+c.dataset.i,r=cfg.riddles[i],inp=c.querySelector('input'),m=c.querySelector('.msg');
-  const a=norm(inp.value);if(!a)return;
-  const ok=String(r.a).split(',').map(norm).filter(Boolean).some(x=>a===x||a.replace(/ /g,'')===x.replace(/ /g,'')||(` ${a} `).includes(` ${x} `));
-  if(ok){solved[i]=inp.value.trim();store.set(gameKey,solved);drawPlayer();
-    if((cfg.riddles||[]).every((_,j)=>solved[j]))$('reveal').scrollIntoView({behavior:'smooth',block:'center'});}
+  const c=e.target.closest('[data-i]'),i=+c.dataset.i,inp=c.querySelector('input'),m=c.querySelector('.msg');
+  if(!inp.value.trim())return;
+  const k=await tryAnswer(link,i,inp.value);
+  if(k){solved[i]={t:inp.value.trim(),k};store.set(gameKey,solved);await drawPlayer();
+    if(link.r.every((_,j)=>solved[j]))$('reveal').scrollIntoView({behavior:'smooth',block:'center'});}
   else{m.className='msg bad';m.textContent=['Not quite, try again!','Close… but no candy cane.','Hmm, think festive!'][Math.floor(Math.random()*3)];inp.select()}
 });
 $('pRiddles').addEventListener('click',e=>{if(e.target.classList.contains('hb'))e.target.closest('[data-i]').querySelector('.hint').hidden=false});
 
 /* ---------- Santa ---------- */
 function drawEditor(){
-  $('greet').value=cfg.greet||'';$('revealName').value=cfg.name||'';
-  $('sRiddles').innerHTML=(cfg.riddles||[]).map((r,i)=>`<div class="card" data-i="${i}">
+  $('greet').value=draft.greet||'';$('revealName').value=draft.name||'';
+  $('sRiddles').innerHTML=(draft.riddles||[]).map((r,i)=>`<div class="card" data-i="${i}">
     <div class="qhead"><span class="num">Riddle ${i+1}</span><button type="button" class="ghost small del">Remove</button></div>
     <label for="q${i}">Riddle</label><textarea id="q${i}" data-k="q" style="min-height:70px">${esc(r.q)}</textarea>
     <div class="grid"><div><label for="a${i}">Correct answer(s), separated by commas</label><input id="a${i}" data-k="a" value="${esc(r.a)}"></div>
     <div><label for="h${i}">Hint (optional)</label><input id="h${i}" data-k="h" value="${esc(r.h)}"></div></div></div>`).join('');
-  $('sNotes').innerHTML=(cfg.notes||[]).map((n,i)=>`<div class="card" data-n="${i}"><div class="qhead"><span class="num">Note ${i+1}</span><button type="button" class="ghost small deln">Remove</button></div>
+  $('sNotes').innerHTML=(draft.notes||[]).map((n,i)=>`<div class="card" data-n="${i}"><div class="qhead"><span class="num">Note ${i+1}</span><button type="button" class="ghost small deln">Remove</button></div>
     <label for="n${i}" style="position:absolute;left:-9999px">Note ${i+1}</label><textarea id="n${i}">${esc(n)}</textarea></div>`).join('');
 }
-const save=()=>{store.set('ss-draft',cfg);$('linkOut').hidden=true};
-$('greet').addEventListener('input',e=>{cfg.greet=e.target.value;save()});
-$('revealName').addEventListener('input',e=>{cfg.name=e.target.value;save()});
-$('sRiddles').addEventListener('input',e=>{const c=e.target.closest('[data-i]');if(c&&e.target.dataset.k){cfg.riddles[+c.dataset.i][e.target.dataset.k]=e.target.value;save()}});
-$('sRiddles').addEventListener('click',e=>{if(e.target.classList.contains('del')){cfg.riddles.splice(+e.target.closest('[data-i]').dataset.i,1);save();drawEditor()}});
-$('sNotes').addEventListener('input',e=>{const c=e.target.closest('[data-n]');if(c){cfg.notes[+c.dataset.n]=e.target.value;save()}});
-$('sNotes').addEventListener('click',e=>{if(e.target.classList.contains('deln')){cfg.notes.splice(+e.target.closest('[data-n]').dataset.n,1);save();drawEditor()}});
-$('addR').addEventListener('click',()=>{(cfg.riddles=cfg.riddles||[]).push({q:'',a:'',h:''});save();drawEditor();$('q'+(cfg.riddles.length-1)).focus()});
-$('addN').addEventListener('click',()=>{(cfg.notes=cfg.notes||[]).push('');save();drawEditor();$('n'+(cfg.notes.length-1)).focus()});
-$('make').addEventListener('click',()=>{
-  const clean={greet:cfg.greet,name:(cfg.name||'').trim(),notes:(cfg.notes||[]).filter(n=>n.trim()),riddles:(cfg.riddles||[]).filter(r=>r.q.trim()&&r.a.trim())};
-  const url=location.href.split('#')[0]+'#g='+enc(clean);
+const save=()=>{store.set('ss-draft',draft);$('linkOut').hidden=true};
+$('greet').addEventListener('input',e=>{draft.greet=e.target.value;save()});
+$('revealName').addEventListener('input',e=>{draft.name=e.target.value;save()});
+$('sRiddles').addEventListener('input',e=>{const c=e.target.closest('[data-i]');if(c&&e.target.dataset.k){draft.riddles[+c.dataset.i][e.target.dataset.k]=e.target.value;save()}});
+$('sRiddles').addEventListener('click',e=>{if(e.target.classList.contains('del')){draft.riddles.splice(+e.target.closest('[data-i]').dataset.i,1);save();drawEditor()}});
+$('sNotes').addEventListener('input',e=>{const c=e.target.closest('[data-n]');if(c){draft.notes[+c.dataset.n]=e.target.value;save()}});
+$('sNotes').addEventListener('click',e=>{if(e.target.classList.contains('deln')){draft.notes.splice(+e.target.closest('[data-n]').dataset.n,1);save();drawEditor()}});
+$('addR').addEventListener('click',()=>{(draft.riddles=draft.riddles||[]).push({q:'',a:'',h:''});save();drawEditor();$('q'+(draft.riddles.length-1)).focus()});
+$('addN').addEventListener('click',()=>{(draft.notes=draft.notes||[]).push('');save();drawEditor();$('n'+(draft.notes.length-1)).focus()});
+$('make').addEventListener('click',async()=>{
+  const clean={greet:draft.greet,name:(draft.name||'').trim(),notes:(draft.notes||[]).filter(n=>n.trim()),riddles:(draft.riddles||[]).filter(r=>r.q.trim()&&r.a.trim())};
+  if(!clean.riddles.length){$('link').textContent='Add at least one riddle with an answer first.';$('linkOut').hidden=false;return}
+  if(!clean.name){$('link').textContent='Type the name she unwraps first.';$('linkOut').hidden=false;return}
+  const url=location.href.split('#')[0]+'#g='+b64(te.encode(JSON.stringify(await seal(clean))));
   $('link').textContent=url;$('open').href=url;$('linkOut').hidden=false;
 });
 $('copy').addEventListener('click',async e=>{const b=e.currentTarget;try{await navigator.clipboard.writeText($('link').textContent);b.textContent='Copied!'}catch(err){b.textContent='Select the link above to copy'}setTimeout(()=>b.textContent='Copy link',1800)});
@@ -211,16 +250,15 @@ $('copy').addEventListener('click',async e=>{const b=e.currentTarget;try{await n
 $('loginForm').addEventListener('submit',e=>{
   e.preventDefault();
   const n=$('who').value.trim().toLowerCase();
-  if(n==='sahar'){mode='player';if(fromHash)cfg=fromHash}
+  if(n==='sahar')mode='player';
   else if(n==='cssc')mode='santa';
   else{$('loginMsg').textContent="Hmm, Santa doesn't have that name on his list. Try again!";return}
   try{sessionStorage.setItem('ss-mode',mode)}catch(err){}
   render();
 });
-$('logout').addEventListener('click',()=>{try{sessionStorage.removeItem('ss-mode')}catch(e){}mode=null;$('who').value='';$('loginMsg').textContent='';cfg=fromHash||store.get('ss-draft')||structuredClone(DEFAULT);$('gift').classList.remove('open');render()});
+$('logout').addEventListener('click',()=>{try{sessionStorage.removeItem('ss-mode')}catch(e){}mode=null;$('who').value='';$('loginMsg').textContent='';$('gift').classList.remove('open');render()});
 addEventListener('hashchange',()=>location.reload());
 render();
-
 /* ---------- Snow ---------- */
 const cv=$('snow'),cx=cv.getContext('2d');let flakes=[];
 function size(){cv.width=innerWidth;cv.height=innerHeight;flakes=Array.from({length:Math.min(130,innerWidth/8)},()=>({x:Math.random()*cv.width,y:Math.random()*cv.height,r:Math.random()*2.6+.8,s:Math.random()*.8+.3,w:Math.random()*6}))}
