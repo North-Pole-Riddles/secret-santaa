@@ -94,7 +94,7 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
   </section>
 
   <section id="santa" hidden>
-    <p class="muted" style="text-align:center">Fill this in, then press <b>Create Sahar's link</b> and send her that link.</p>
+    <p class="muted" style="text-align:center">Fill this in, then press <b>Save for the website</b>. Sahar always uses the normal site address.</p>
     <div class="card">
       <label for="greet" style="margin-top:0">Greeting at the top</label>
       <input id="greet">
@@ -109,11 +109,16 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
     <div id="sNotes"></div>
     <button id="addN" type="button" class="ghost">+ Add a note</button>
     <div class="card" style="margin-top:22px">
-      <button id="make" type="button">Create Sahar's link</button>
+      <button id="make" type="button">Save for the website</button>
+      <p class="msg bad" id="makeMsg" role="status"></p>
       <div id="linkOut" hidden>
-        <code id="link"></code>
-        <div class="f"><button id="copy" type="button" class="small">Copy link</button><a id="open" class="muted" href="#" target="_blank" rel="noopener" style="align-self:center">Preview it</a></div>
-        <p class="muted">Change anything later? Make a new link and send her that one instead.</p>
+        <p style="margin:0 0 6px"><b>One last step:</b> your browser just downloaded <b>riddles.json</b>.</p>
+        <ol style="margin:0;padding-left:22px">
+          <li><a id="up" href="#" target="_blank" rel="noopener">Open the upload page on GitHub</a></li>
+          <li>Drag <b>riddles.json</b> in (it replaces the old one) and click <b>Commit changes</b>.</li>
+          <li>Wait about a minute. Sahar sees the new riddles at <span id="siteUrl"></span></li>
+        </ol>
+        <p class="muted">The file holds no readable answers and no readable name: only her right answers can unlock the name.</p>
       </div>
     </div>
   </section>
@@ -170,9 +175,10 @@ async function openName(link,pieces){
 }
 
 let link=null;try{if(location.hash.startsWith('#g='))link=JSON.parse(td.decode(unb64(location.hash.slice(3))));if(link&&link.v!==2)link=null}catch(e){link=null}
+async function loadSite(){if(link)return;try{const r=await fetch('riddles.json',{cache:'no-store'});if(r.ok){const j=await r.json();if(j&&j.v===2)link=j}}catch(e){}}
 let draft=store.get('ss-draft');if(!draft||!Array.isArray(draft.riddles))draft=structuredClone(DEFAULT);
-const gameKey='ss-progress-'+(link?link.s:'none');
-let solved=store.get(gameKey)||{};   // i -> {t: her answer, k: piece}
+let gameKey='ss-progress-none',solved={};
+const loadProgress=()=>{gameKey='ss-progress-'+(link?link.s:'none');solved=store.get(gameKey)||{}};   // i -> {t: her answer, k: piece}
 let mode=null;try{mode=sessionStorage.getItem('ss-mode')}catch(e){}
 
 function render(){
@@ -188,7 +194,7 @@ function render(){
 /* ---------- Sahar ---------- */
 async function drawPlayer(){
   if(!link){$('pNotesWrap').hidden=true;$('reveal').hidden=true;$('rHead').textContent='Almost there!';
-    $('pRiddles').innerHTML='<div class="card">Ask your Secret Santa for your special link. It has your riddles inside.</div>';return}
+    $('pRiddles').innerHTML='<div class="card">Santa is still writing your riddles. Check back soon! 🎅</div>';return}
   const notes=(link.n||[]).filter(n=>String(n).trim());
   $('pNotesWrap').hidden=!notes.length;
   $('pNotes').innerHTML=notes.map(n=>`<div class="note"><p>${esc(n)}</p><small>From your Secret Santa</small></div>`).join('');
@@ -228,7 +234,7 @@ function drawEditor(){
   $('sNotes').innerHTML=(draft.notes||[]).map((n,i)=>`<div class="card" data-n="${i}"><div class="qhead"><span class="num">Note ${i+1}</span><button type="button" class="ghost small deln">Remove</button></div>
     <label for="n${i}" style="position:absolute;left:-9999px">Note ${i+1}</label><textarea id="n${i}">${esc(n)}</textarea></div>`).join('');
 }
-const save=()=>{store.set('ss-draft',draft);$('linkOut').hidden=true};
+const save=()=>{store.set('ss-draft',draft);$('linkOut').hidden=true;$('makeMsg').textContent=''};
 $('greet').addEventListener('input',e=>{draft.greet=e.target.value;save()});
 $('revealName').addEventListener('input',e=>{draft.name=e.target.value;save()});
 $('sRiddles').addEventListener('input',e=>{const c=e.target.closest('[data-i]');if(c&&e.target.dataset.k){draft.riddles[+c.dataset.i][e.target.dataset.k]=e.target.value;save()}});
@@ -239,12 +245,14 @@ $('addR').addEventListener('click',()=>{(draft.riddles=draft.riddles||[]).push({
 $('addN').addEventListener('click',()=>{(draft.notes=draft.notes||[]).push('');save();drawEditor();$('n'+(draft.notes.length-1)).focus()});
 $('make').addEventListener('click',async()=>{
   const clean={greet:draft.greet,name:(draft.name||'').trim(),notes:(draft.notes||[]).filter(n=>n.trim()),riddles:(draft.riddles||[]).filter(r=>r.q.trim()&&r.a.trim())};
-  if(!clean.riddles.length){$('link').textContent='Add at least one riddle with an answer first.';$('linkOut').hidden=false;return}
-  if(!clean.name){$('link').textContent='Type the name she unwraps first.';$('linkOut').hidden=false;return}
-  const url=location.href.split('#')[0]+'#g='+b64(te.encode(JSON.stringify(await seal(clean))));
-  $('link').textContent=url;$('open').href=url;$('linkOut').hidden=false;
+  if(!clean.riddles.length){$('makeMsg').textContent='Add at least one riddle with an answer first.';return}
+  if(!clean.name){$('makeMsg').textContent='Type the name she unwraps first.';return}
+  const blob=new Blob([JSON.stringify(await seal(clean))],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='riddles.json';document.body.append(a);a.click();a.remove();
+  const site=location.href.split('#')[0],h=location.hostname,repo=location.pathname.split('/')[1];
+  $('up').href=h.endsWith('.github.io')&&repo?`https://github.com/${h.split('.')[0]}/${repo}/upload/main`:'https://github.com';
+  $('siteUrl').textContent=site;$('linkOut').hidden=false;
 });
-$('copy').addEventListener('click',async e=>{const b=e.currentTarget;try{await navigator.clipboard.writeText($('link').textContent);b.textContent='Copied!'}catch(err){b.textContent='Select the link above to copy'}setTimeout(()=>b.textContent='Copy link',1800)});
 
 /* ---------- Login ---------- */
 $('loginForm').addEventListener('submit',e=>{
@@ -258,7 +266,7 @@ $('loginForm').addEventListener('submit',e=>{
 });
 $('logout').addEventListener('click',()=>{try{sessionStorage.removeItem('ss-mode')}catch(e){}mode=null;$('who').value='';$('loginMsg').textContent='';$('gift').classList.remove('open');render()});
 addEventListener('hashchange',()=>location.reload());
-render();
+loadSite().then(()=>{loadProgress();render()});
 /* ---------- Snow ---------- */
 const cv=$('snow'),cx=cv.getContext('2d');let flakes=[];
 function size(){cv.width=innerWidth;cv.height=innerHeight;flakes=Array.from({length:Math.min(130,innerWidth/8)},()=>({x:Math.random()*cv.width,y:Math.random()*cv.height,r:Math.random()*2.6+.8,s:Math.random()*.8+.3,w:Math.random()*6}))}
