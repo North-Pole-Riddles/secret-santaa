@@ -48,7 +48,17 @@ label{font-weight:700;display:block;margin:10px 0 4px}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 @media(max-width:560px){.grid{grid-template-columns:minmax(0,1fr)}}
 code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:13px;color:var(--soft);overflow-wrap:anywhere;margin:10px 0}
+#pop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:16px;background:#04120ecc}
+#confetti{position:fixed;inset:0;z-index:21;pointer-events:none}
+.popcard{position:relative;z-index:22;text-align:center;max-width:520px;width:100%;background:linear-gradient(160deg,#d7263d,#9e1428);border:4px solid var(--gold);border-radius:26px;padding:30px 22px 24px;box-shadow:0 0 0 8px #0c2e24,0 30px 80px #000a;animation:pop .6s cubic-bezier(.3,1.6,.5,1)}
+.popcard .lights{font-size:26px;letter-spacing:6px;margin:-6px 0 6px}
+.popcard h3{font-family:"Mountains of Christmas",Georgia,serif;font-size:clamp(30px,7vw,40px);line-height:1.1;margin:0;color:#fff}
+.popcard .code{font-family:"Mountains of Christmas",Georgia,serif;font-weight:700;font-size:clamp(54px,15vw,96px);line-height:1.05;color:var(--gold);margin:8px 0 6px;text-shadow:0 4px 0 #0006;overflow-wrap:anywhere}
+.popcard p{margin:0 0 18px;color:#ffe9ec}
+.popcard button{background:var(--gold);color:#3a2a00}
+@keyframes pop{from{transform:scale(.4) rotate(-6deg);opacity:0}to{transform:none;opacity:1}}
 [hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){.popcard{animation:none}}
 @media (prefers-reduced-motion:reduce){.lid{transition:none}#snow{display:none}}
 </style>
 </head>
@@ -84,9 +94,10 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
 
   <section id="player" hidden>
     <div class="card reveal" id="reveal" hidden>
-      <p class="muted" style="margin:0">You are the Secret Santa for…</p>
+      <p class="muted" style="margin:0">Today's code is:</p>
       <p class="name" id="rname"></p>
       <p>Keep it secret! Happy gifting.</p>
+      <button type="button" class="ghost small" id="again">Celebrate again 🎉</button>
     </div>
     <div id="pNotesWrap" hidden><h2>Notes for you</h2><div id="pNotes"></div></div>
     <h2 id="rHead">Your riddles</h2>
@@ -98,7 +109,7 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
     <div class="card">
       <label for="greet" style="margin-top:0">Greeting at the top</label>
       <input id="greet">
-      <label for="revealName">Name she unwraps at the end</label>
+      <label for="revealName">Today's code (shown when she solves every riddle)</label>
       <input id="revealName" placeholder="Who is she buying for?">
     </div>
     <h2>Riddles</h2>
@@ -125,6 +136,16 @@ code{display:block;background:#0d3427;border-radius:10px;padding:10px;font-size:
 
   <p style="text-align:center;margin-top:30px" id="outWrap" hidden><button type="button" class="ghost small" id="logout">Not you? Switch person</button></p>
 </main>
+<div id="pop" hidden role="dialog" aria-modal="true" aria-labelledby="popTitle">
+  <div class="popcard">
+    <div class="lights" aria-hidden="true">🎄 ⭐ 🎁 ⭐ 🎄</div>
+    <h3 id="popTitle">Ho ho ho, you did it!<br>Today's code is:</h3>
+    <div class="code" id="popCode"></div>
+    <p>Merry Christmas, Sahar! Keep it secret 🤫</p>
+    <button type="button" id="popClose">Yay! 🎅</button>
+  </div>
+</div>
+<canvas id="confetti" aria-hidden="true" hidden></canvas>
 
 <script>
 {
@@ -218,10 +239,31 @@ $('pRiddles').addEventListener('submit',async e=>{
   if(!inp.value.trim())return;
   const k=await tryAnswer(link,i,inp.value);
   if(k){solved[i]={t:inp.value.trim(),k};store.set(gameKey,solved);await drawPlayer();
-    if(link.r.every((_,j)=>solved[j]))$('reveal').scrollIntoView({behavior:'smooth',block:'center'});}
+    if(link.r.every((_,j)=>solved[j]))celebrate();}
   else{m.className='msg bad';m.textContent=['Not quite, try again!','Close… but no candy cane.','Hmm, think festive!'][Math.floor(Math.random()*3)];inp.select()}
 });
 $('pRiddles').addEventListener('click',e=>{if(e.target.classList.contains('hb'))e.target.closest('[data-i]').querySelector('.hint').hidden=false});
+
+/* ---------- Celebration ---------- */
+let confettiRun=0;
+function celebrate(){
+  $('popCode').textContent=$('rname').textContent;
+  $('pop').hidden=false;$('popClose').focus();
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const cv=$('confetti'),c=cv.getContext('2d'),run=++confettiRun;cv.hidden=false;cv.width=innerWidth;cv.height=innerHeight;
+  const cols=['#d7263d','#f4c542','#1f8a4c','#ffffff','#7fd1ff','#ff8fa3'];
+  const bits=Array.from({length:220},(_,i)=>({x:innerWidth/2+(Math.random()-.5)*120,y:innerHeight*.45,vx:(Math.random()-.5)*16,vy:-Math.random()*16-6,r:Math.random()*6+4,a:Math.random()*6,va:(Math.random()-.5)*.3,c:cols[i%cols.length],star:i%7===0}));
+  const t0=performance.now();
+  (function f(t){if(run!==confettiRun)return;c.clearRect(0,0,cv.width,cv.height);
+    for(const b of bits){b.vy+=.35;b.vx*=.99;b.x+=b.vx;b.y+=b.vy;b.a+=b.va;c.save();c.translate(b.x,b.y);c.rotate(b.a);c.fillStyle=b.c;
+      if(b.star){c.font=(b.r*3)+'px serif';c.fillText('⭐',-b.r,b.r)}else c.fillRect(-b.r/2,-b.r/4,b.r,b.r/2);c.restore()}
+    if(t-t0<4500)requestAnimationFrame(f);else{cv.hidden=true}})(t0);
+  if(t0-(window._again||0)>1200)setTimeout(()=>{if(!$('pop').hidden){window._again=performance.now();burst2()}},1500);
+  function burst2(){for(const b of bits){b.x=Math.random()*innerWidth;b.y=-20-Math.random()*200;b.vx=(Math.random()-.5)*4;b.vy=Math.random()*3}}
+}
+$('popClose').addEventListener('click',()=>{$('pop').hidden=true;confettiRun++;$('confetti').hidden=true;$('reveal').scrollIntoView({behavior:'smooth',block:'center'})});
+$('again').addEventListener('click',celebrate);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('pop').hidden)$('popClose').click()});
 
 /* ---------- Santa ---------- */
 function drawEditor(){
@@ -246,7 +288,7 @@ $('addN').addEventListener('click',()=>{(draft.notes=draft.notes||[]).push('');s
 $('make').addEventListener('click',async()=>{
   const clean={greet:draft.greet,name:(draft.name||'').trim(),notes:(draft.notes||[]).filter(n=>n.trim()),riddles:(draft.riddles||[]).filter(r=>r.q.trim()&&r.a.trim())};
   if(!clean.riddles.length){$('makeMsg').textContent='Add at least one riddle with an answer first.';return}
-  if(!clean.name){$('makeMsg').textContent='Type the name she unwraps first.';return}
+  if(!clean.name){$('makeMsg').textContent='Type today’s code first.';return}
   const blob=new Blob([JSON.stringify(await seal(clean))],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='riddles.json';document.body.append(a);a.click();a.remove();
   const site=location.href.split('#')[0],h=location.hostname,repo=location.pathname.split('/')[1];
